@@ -100,3 +100,19 @@
   `onRenderFrame` listens. Runtime events arrive through
   `RuntimeHandle.setEventHandler`, which the binding calls on the isolate.
   Events that arrive before the first frame demand are kept until then.
+- **A map sleeps while it is paused or the app is hidden.**
+  `MapRenderer.setAsleep` releases the render session, which frees the
+  renderer's GPU memory, and the target gives up its texture; the map keeps
+  its style, sources and camera, and a new session attaches under a new
+  texture id when it wakes. Sleep is a wanted state that the renderer
+  settles to on its GPU queue, so the last call wins however queued
+  transitions interleave. iOS freezes a suspended app, which keeps it from
+  being terminated for memory, only while its dirty shared memory stays under
+  a cap (`vm_map_freeze`, about 76 MB on an iPhone 13 Pro) and its private
+  memory is at least twice the shared, and a map's GPU memory and textures
+  are all shared. On an iPhone 13 Pro, 12 s after an app with one
+  full-screen map went to the background, it held 120 MB of shared memory
+  with the session kept, 74 MB of it the renderer's, and 54 MB asleep. On
+  iOS and macOS the target
+  unregisters its texture, as Flutter keeps every surface it sampled while
+  it is registered; the other targets keep theirs.
