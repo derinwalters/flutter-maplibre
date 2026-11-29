@@ -94,6 +94,17 @@ Each entry: the decision, then why.
   options only if they are still the ones it set, so a new style, or the app's
   own `setPlacementTransitions`, wins.
 
+- **The Darwin plugin flushes Flutter's texture cache after a texture goes.**
+  Flutter samples each frame through its Metal texture cache, whose entries
+  keep the frame's IOSurface until a flush finds them unused for longer than
+  the cache's age limit, about a second. Flutter flushes only when it destroys
+  an external texture, right after the map's last frames were used, so a
+  sleeping or disposed map left its three surfaces mapped: 34 MB of shared
+  memory for a full-screen map on an iPhone 13 Pro. Two seconds after a
+  texture goes, the plugin registers and unregisters an empty texture, whose
+  destruction flushes them; on iOS a background task keeps the app awake
+  until then.
+
 ## Windows
 
 - **The session renders into the library's ring of three DXGI shared
