@@ -530,6 +530,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
       onAttributionsChanged: () {
         if (mounted && style == styleController) setState(() {});
       },
+      onPlacementTransitionsSet: () => _renderer?.keepPlacementTransitions(),
     );
     _loadingStyle = styleController;
     // The style is only handed out once its layers and sources are known.

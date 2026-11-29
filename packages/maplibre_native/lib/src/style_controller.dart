@@ -11,15 +11,24 @@ import 'package:maplibre_platform_interface/maplibre_platform_interface.dart';
 /// Sources and layers reach the map as style JSON, the form the C API takes
 /// them in.
 class StyleControllerNative extends StyleController implements StyleBackend {
-  /// Creates a style controller for a map.
-  StyleControllerNative(this._map, {this.onAttributionsChanged});
+  /// Creates a style controller for a map. [onPlacementTransitionsSet] runs
+  /// whenever the app sets the placement transitions.
+  StyleControllerNative(
+    this._map, {
+    this.onAttributionsChanged,
+    this.onPlacementTransitionsSet,
+  });
 
   final mln.MapHandle _map;
+
+  /// Runs whenever the app sets the placement transitions.
+  final void Function()? onPlacementTransitionsSet;
 
   /// Keeps the style's transition duration and delay, as the platform SDKs'
   /// switches did.
   @override
   Future<void> setPlacementTransitions({required bool enabled}) async {
+    onPlacementTransitionsSet?.call();
     final options = await _map.getStyleTransitionOptions();
     await _map.setStyleTransitionOptions(
       options.copyWith(enablePlacementTransitions: enabled),
