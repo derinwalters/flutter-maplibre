@@ -154,6 +154,56 @@ static void RunOnMain(dispatch_block_t block) {
 
 @end
 
+/// A texture without frames, which Flutter destroys as soon as it is
+/// unregistered. See ScheduleTextureCacheFlush.
+@interface MLNEmptyTexture : NSObject <FlutterTexture>
+@end
+
+@implementation MLNEmptyTexture
+
+- (CVPixelBufferRef _Nullable)copyPixelBuffer {
+  return NULL;
+}
+
+@end
+
+/// How long after a map's texture goes its frames have aged out of Flutter's
+/// texture cache, whose textures live up to a second after their last use.
+static const int64_t kTextureCacheFlushDelay = 2 * NSEC_PER_SEC;
+
+/// Frees the frames of a texture that was just unregistered. Flutter samples
+/// each frame through its Metal texture cache, whose entries keep the frame's
+/// IOSurface until a flush finds them unused for longer than the cache's
+/// maximum age. Flutter flushes only when it destroys an external texture,
+/// which for the map's own texture is right after its last frames were used,
+/// so the cache would keep them: a full-screen map's three surfaces, 34 MB on
+/// an iPhone 13 Pro, all of it memory that iOS counts against freezing the
+/// app. Destroying an empty texture once they aged flushes them.
+static void ScheduleTextureCacheFlush(NSObject<FlutterTextureRegistry> *registry) {
+#if TARGET_OS_IOS
+  // A map sleeps when the app goes to the background, and the flush has to
+  // run before iOS suspends the app.
+  UIApplication *app = UIApplication.sharedApplication;
+  __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+  dispatch_block_t end = ^{
+    if (task == UIBackgroundTaskInvalid) return;
+    [app endBackgroundTask:task];
+    task = UIBackgroundTaskInvalid;
+  };
+  RunOnMain(^{
+    task = [app beginBackgroundTaskWithName:@"maplibre-texture-cache-flush" expirationHandler:end];
+  });
+#endif
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kTextureCacheFlushDelay),
+                 dispatch_get_main_queue(), ^{
+                   const int64_t textureId = [registry registerTexture:[[MLNEmptyTexture alloc] init]];
+                   [registry unregisterTexture:textureId];
+#if TARGET_OS_IOS
+                   end();
+#endif
+                 });
+}
+
 /// The key under which every engine publishes its plugin instance, the
 /// plugin's name in the generated registrant.
 static NSString *const kPluginKey = @"MaplibreNativePlugin";
@@ -325,6 +375,7 @@ void maplibre_native_dispose_texture(int64_t engine_id, int64_t texture_id) {
   RunOnMain(^{
     [registry unregisterTexture:texture_id];
   });
+  ScheduleTextureCacheFlush(registry);
 }
 
 /// The family name of the system font, as MapLibre's iOS and macOS SDKs pass
