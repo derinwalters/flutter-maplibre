@@ -116,3 +116,9 @@
   iOS and macOS the target
   unregisters its texture, as Flutter keeps every surface it sampled while
   it is registered; the other targets keep theirs.
+- **A woken map turns placement transitions off until its first idle.** The
+  new session places every label as if its tile had just loaded, so with
+  transitions on it held the labels back and faded them in after the rest of
+  the map. The renderer turns the switch back on at the first idle only if
+  it is still off and the app didn't set it meanwhile; it changes nothing
+  else, as the C API resets every option a call leaves out.

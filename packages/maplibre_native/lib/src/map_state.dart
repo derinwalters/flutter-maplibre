@@ -612,7 +612,10 @@ class MapLibreMapStateNative extends MapLibreMapState {
     final previous = _loadingStyle ?? style;
     style?.dispose();
     style = null;
-    final styleController = StyleControllerNative(map);
+    final styleController = StyleControllerNative(
+      map,
+      onPlacementTransitionsSet: () => _renderer?.keepPlacementTransitions(),
+    );
     _loadingStyle = styleController;
     // Before the style JSON is read, so that the first frames of the style
     // already show the values.
