@@ -87,6 +87,13 @@ Each entry: the decision, then why.
   unregisters its texture, as Flutter keeps every surface it sampled while it
   is registered; the other targets keep theirs.
 
+- **A woken map turns placement transitions off until its first idle.** The
+  new session places every label as if its tile had just loaded, so with
+  transitions on it held the labels back and faded them in after the rest of
+  the map: about 0.25 s on an iPhone 13 Pro. The renderer restores the
+  options only if they are still the ones it set, so a new style, or the app's
+  own `setPlacementTransitions`, wins.
+
 ## Windows
 
 - **The session renders into the library's ring of three DXGI shared

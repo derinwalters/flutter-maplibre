@@ -532,7 +532,10 @@ class MapLibreMapStateNative extends MapLibreMapState {
     detachAnnotations();
     style?.dispose();
     style = null;
-    final styleController = StyleControllerNative(map);
+    final styleController = StyleControllerNative(
+      map,
+      onPlacementTransitionsSet: () => _renderer?.keepPlacementTransitions(),
+    );
     _loadingStyle = styleController;
     // The style is only handed out once its layers and sources are known.
     await styleController.load();
