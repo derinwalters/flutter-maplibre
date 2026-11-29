@@ -13,16 +13,21 @@ import 'package:maplibre_platform_interface/maplibre_platform_interface.dart';
 class StyleControllerNative extends StyleController
     with StyleStateMixin
     implements StyleBackend {
-  /// Creates a style controller for a map.
-  StyleControllerNative(this._map);
+  /// Creates a style controller for a map. [onPlacementTransitionsSet] runs
+  /// whenever the app sets the placement transitions.
+  StyleControllerNative(this._map, {this.onPlacementTransitionsSet});
 
   final mln.MapHandle _map;
+
+  /// Runs whenever the app sets the placement transitions.
+  final void Function()? onPlacementTransitionsSet;
 
   /// Keeps the style's transition duration and delay, as the platform SDKs'
   /// switches did.
   @override
   Future<void> setPlacementTransitions({required bool enabled}) async {
     if (_replaced) return;
+    onPlacementTransitionsSet?.call();
     final options = await _map.getStyleTransitionOptions();
     // A style set meanwhile has its own options, with them on.
     if (_replaced) return;

@@ -297,6 +297,14 @@ final class MapRenderer implements FrameTargetHost {
   /// change with it.
   void Function()? onTextureChanged;
 
+  /// Whether a wake turned placement transitions off, which the map's first
+  /// idle turns on again; see [_settle].
+  var _wakePlacementOff = false;
+
+  /// Keeps the placement transitions as they are now, which a wake would
+  /// otherwise turn on at the map's first idle, because the app set them.
+  void keepPlacementTransitions() => _wakePlacementOff = false;
+
   /// Puts the map to sleep, or wakes it; the last call wins however the
   /// transitions queued before it interleave.
   ///
@@ -323,6 +331,10 @@ final class MapRenderer implements FrameTargetHost {
       await _target.shrink();
       return;
     }
+    // The new session places every label as if its tile had just loaded, and
+    // would fade each one in over the style's transition duration while the
+    // rest of the map shows at once.
+    await _turnOffPlacementTransitions();
     final extent = this.extent;
     await _target.grow(extent);
     final session = _target.attach(_map, extent, Wake(callback: _drainFrames));
@@ -338,6 +350,40 @@ final class MapRenderer implements FrameTargetHost {
     _asleep = false;
     onTextureChanged?.call();
     demandFrame();
+  }
+
+  /// Turns placement transitions off until the map's next idle, unless a
+  /// wake before already did.
+  Future<void> _turnOffPlacementTransitions() async {
+    if (_wakePlacementOff) return;
+    try {
+      final options = await _map.getStyleTransitionOptions();
+      if (options.enablePlacementTransitions == false) return;
+      await _map.setStyleTransitionOptions(
+        options.copyWith(enablePlacementTransitions: false),
+      );
+      _wakePlacementOff = true;
+    } on Object {
+      // A map without a loaded style places nothing to fade yet.
+    }
+  }
+
+  /// Turns placement transitions on again once the woken map is idle, unless
+  /// the app set them meanwhile. Only the switch changes: the app may have set
+  /// the duration or delay meanwhile, and a new style or `setTransition`
+  /// turns placement transitions on by itself.
+  Future<void> _restorePlacementTransitions() async {
+    if (!_wakePlacementOff || _asleep) return;
+    _wakePlacementOff = false;
+    try {
+      final options = await _map.getStyleTransitionOptions();
+      if (options.enablePlacementTransitions != false) return;
+      await _map.setStyleTransitionOptions(
+        options.copyWith(enablePlacementTransitions: true),
+      );
+    } on Object {
+      // A style loading meanwhile brings its own options.
+    }
   }
 
   /// Arms a demand that renders the map's next update, and waits for one
@@ -396,8 +442,12 @@ final class MapRenderer implements FrameTargetHost {
   }
 
   void _onEvents(List<RuntimeEvent> events) {
+    if (_disposed) return;
+    if (events.any((event) => event.type == RuntimeEventType.mapIdle)) {
+      unawaited(_restorePlacementTransitions());
+    }
     final onEvent = this.onEvent;
-    if (_disposed || onEvent == null) return;
+    if (onEvent == null) return;
     events.forEach(onEvent);
   }
 
