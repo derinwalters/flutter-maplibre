@@ -21,6 +21,11 @@
 - Removing a map while its style loads no longer throws a debug assertion
   about a disposed `ValueNotifier`.
 
+### Bug Fixes
+
+- A disposed map frees the frames that Flutter's texture cache kept for it,
+  34 MB for a full-screen map on an iPhone 13 Pro. Only on iOS and macOS.
+
 ## 0.4.0
 
 `maplibre` is now a MapLibre
