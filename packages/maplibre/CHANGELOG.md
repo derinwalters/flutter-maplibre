@@ -16,6 +16,11 @@
 - `MapController.takeSnapshot()` captures the map as a PNG image, without
   the widgets drawn over it.
 
+### Bug Fixes
+
+- Removing a map while its style loads no longer throws a debug assertion
+  about a disposed `ValueNotifier`.
+
 ## 0.4.0
 
 `maplibre` is now a MapLibre

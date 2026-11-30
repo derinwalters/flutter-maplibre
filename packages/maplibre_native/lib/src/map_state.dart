@@ -566,6 +566,8 @@ class MapLibreMapStateNative extends MapLibreMapState {
     if (_constraintsAfterStyle) {
       _constraintsAfterStyle = false;
       await _applyOptions();
+      // dispose() released the styles; a new one would never be released.
+      if (_disposed) return;
     }
     // The layers of MapLibreMap.layers go with the old style.
     detachAnnotations();
@@ -580,10 +582,11 @@ class MapLibreMapStateNative extends MapLibreMapState {
     styleController.applyGlobalState(options.globalState, previous: previous);
     // The style is only handed out once its layers and sources are known.
     await styleController.load();
+    // dispose() releases only the newest loading style, and this method the
+    // older ones.
+    if (_disposed && _loadingStyle == styleController) return;
     // A style set while this one loaded leaves it empty and detached.
-    if (_disposed ||
-        _loadingStyle != styleController ||
-        styleController.replaced) {
+    if (_loadingStyle != styleController || styleController.replaced) {
       styleController.dispose();
       return;
     }
