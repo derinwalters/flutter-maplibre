@@ -296,6 +296,8 @@ Future<TestMap> pumpMap(
   List<Widget> children = const [],
   bool paused = false,
   CameraPosition? camera,
+  MapEventCallback<MapEventRenderFrame>? onRenderFrame,
+  void Function(MapEvent event)? onEvent,
 }) async {
   final events = <MapEvent>[];
   final lifecycle = <MapLifecycle>[];
@@ -313,7 +315,11 @@ Future<TestMap> pumpMap(
       lifecycle.add(MapLifecycle.styleLoaded);
       if (!style.isCompleted) style.complete(style_);
     },
-    onEvent: events.add,
+    onEvent: (event) {
+      events.add(event);
+      onEvent?.call(event);
+    },
+    onRenderFrame: onRenderFrame,
     paused: paused,
     children: children,
   );
