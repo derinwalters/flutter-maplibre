@@ -304,6 +304,29 @@ void runTests() {
       }
     });
 
+    // On iOS and macOS the plugin flushes Flutter's texture cache two seconds
+    // after the last map went, which these two tests run through.
+    testWidgets('keeps rendering seconds after a map was removed', (
+      tester,
+    ) async {
+      await pumpMap(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpFrames(tester, const Duration(seconds: 3));
+      await pumpMap(tester);
+    });
+
+    testWidgets('keeps rendering after maps were removed in quick succession', (
+      tester,
+    ) async {
+      for (var i = 0; i < 3; i++) {
+        await pumpMap(tester);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      }
+      await _pumpFrames(tester, const Duration(seconds: 3));
+      await pumpMap(tester);
+    });
+
     testWidgets('shows two maps with independent cameras', (tester) async {
       final controllers = [
         Completer<MapController>(),
@@ -521,6 +544,14 @@ void runTests() {
       (await captureUntil([0, 0, 0xff])).dispose();
     });
   });
+}
+
+/// Pumps a frame every 100 ms for [duration].
+Future<void> _pumpFrames(WidgetTester tester, Duration duration) async {
+  final end = DateTime.now().add(duration);
+  while (DateTime.now().isBefore(end)) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 /// A style without network resources that stores a camera.

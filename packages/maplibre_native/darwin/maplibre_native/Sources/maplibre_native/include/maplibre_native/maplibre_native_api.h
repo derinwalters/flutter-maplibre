@@ -56,7 +56,9 @@ bool maplibre_native_gpu_texture_slot_in_use(int64_t engine_id,
                                              int64_t texture_id,
                                              uint32_t slot);
 
-// Unregisters a texture.
+// Unregisters a texture. Its frames are freed about two seconds later, when
+// the plugin has Flutter flush its texture cache; a later disposal in that
+// time postpones the flush.
 void maplibre_native_dispose_texture(int64_t engine_id, int64_t texture_id);
 
 // Has the C library's local glyph rasterizer draw CJK ideographs, kana and
