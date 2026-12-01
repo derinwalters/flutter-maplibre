@@ -119,10 +119,14 @@ void runTests() {
       bool grey(List<int> pixel) =>
           pixel.take(3).every((channel) => (channel - 221).abs() <= 8);
       var pixel = await map.pixelAtCenter();
-      await map.pumpUntil(
-        () => grey(pixel),
-        reason: () => 'the map never showed its background, last: $pixel',
-      );
+      final deadline = DateTime.now().add(defaultTimeout);
+      while (!grey(pixel)) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('The map never showed its background, last: $pixel');
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+        pixel = await map.pixelAtCenter();
+      }
       final shown = textureId();
 
       await setPaused(map, paused: true);
