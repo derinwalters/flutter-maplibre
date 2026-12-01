@@ -27,8 +27,8 @@ final class _SurfaceTarget extends FrameTarget {
   /// The attached session, or null while the map sleeps.
   RenderSessionHandle? _session;
 
-  /// Whether the Surface accepts frames. Flutter takes it away while the app
-  /// is in the background.
+  /// Whether the Surface accepts frames: false from [_onSurfaceCleanup] until
+  /// [_onSurfaceAvailable].
   var _surfaceAvailable = true;
 
   @override
@@ -95,9 +95,14 @@ final class _SurfaceTarget extends FrameTarget {
     return super.endSession(session);
   }
 
-  /// The Surface goes away, e.g. when the app moves to the background: the
-  /// session lets go of it, and frames pause until it is back. The session
-  /// keeps its own reference to the window, so a frame in flight finishes.
+  /// The Surface goes away: the session lets go of it, and frames pause until
+  /// it is back. The session keeps its own reference to the window, so a frame
+  /// in flight finishes.
+  ///
+  /// Flutter keeps the Surface of a SurfaceProducer with the `manual`
+  /// lifecycle, which `createSurfaceProducer()` gives, also while the app is
+  /// in the background: it calls this only for a `resetInBackground` one,
+  /// when Android asks the app to trim memory. Here it is a guard.
   void _onSurfaceCleanup() {
     _surfaceAvailable = false;
     final host = this.host;

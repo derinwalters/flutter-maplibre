@@ -13,7 +13,11 @@
   caller-graphics-thread EGL sessions.
 - **`onSurfaceCleanup` releases the session's target and pauses frame
   demands, and `onSurfaceAvailable` gives the session the current Surface
-  again and resumes.** The session keeps its own reference to the window, so
+  again and resumes.** They are a guard: `createSurfaceProducer()` gives the
+  `manual` lifecycle, under which Flutter keeps the Surface while the app is
+  in the background and calls neither. Flutter cleans up only a
+  `resetInBackground` producer, when Android asks the app to trim memory.
+  The session keeps its own reference to the window, so
   a frame in flight while Flutter destroys it finishes with
   `targetNotReady`. Both act on the session that is attached when their
   turn on the renderer's GPU queue comes: a sleeping map (see
