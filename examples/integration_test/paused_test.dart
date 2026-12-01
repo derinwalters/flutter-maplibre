@@ -1,7 +1,4 @@
-import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:maplibre/maplibre.dart';
@@ -16,11 +13,15 @@ void main() {
 
 void runTests() {
   group('Paused rendering', () {
-    /// Shows the map of [map] again, paused or not.
-    Future<void> setPaused(TestMap map, {required bool paused}) async {
+    /// Shows the map of [map] again with [options], paused or not.
+    Future<void> setPaused(
+      TestMap map, {
+      required bool paused,
+      MapOptions? options,
+    }) async {
       await map.tester.pumpWidget(
         MapApp(
-          options: offlineOptions(),
+          options: options ?? offlineOptions(),
           onEvent: map.events.add,
           paused: paused,
         ),
@@ -104,187 +105,63 @@ void runTests() {
       expect(events.map((e) => e.paused), [true, false]);
     });
 
-    /// A style of one background of [color].
-    MapStyle background(String color) => MapStyle.json(
-      jsonEncode({
-        'version': 8,
-        'sources': <String, Object>{},
-        'layers': [
-          {
-            'id': 'background',
-            'type': 'background',
-            'paint': {'background-color': color},
-          },
-        ],
-      }),
-    );
+    // A paused map can still be on screen, such as a page of a TabBarView
+    // during a swipe, so only the app in the background takes its texture
+    // away (background_test.dart).
+    testWidgets('keeps its texture and last frame on screen', (tester) async {
+      final map = await pumpMap(tester);
+      int textureId() => tester
+          .widget<Texture>(
+            find.descendant(of: map.finder, matching: find.byType(Texture)),
+          )
+          .textureId;
+      // The grey background of the offline style.
+      bool grey(List<int> pixel) =>
+          pixel.take(3).every((channel) => (channel - 221).abs() <= 8);
+      var pixel = await map.pixelAtCenter();
+      await map.pumpUntil(
+        () => grey(pixel),
+        reason: () => 'the map never showed its background, last: $pixel',
+      );
+      final shown = textureId();
 
-    // A paused map releases its render session and texture, so it shows new
-    // frames in a new texture when it resumes.
-    testWidgets('shows a change made while paused on screen on resume', (
-      tester,
-    ) async {
-      final map = await pumpMap(
-        tester,
-        options: MapOptions(style: background('#ff0000')),
-      );
-      await map.waitForColorAtCenter('red', 0);
-      Future<void> show(String color, {required bool paused}) =>
-          tester.pumpWidget(
-            MapApp(
-              options: MapOptions(style: background(color)),
-              onEvent: map.events.add,
-              paused: paused,
-            ),
-          );
-      await show('#ff0000', paused: true);
-      await map.waitForEvent<MapEventRenderingChanged>(
-        where: (event) => event.paused,
-      );
-      await show('#0000ff', paused: true);
-      await tester.pump(const Duration(milliseconds: 500));
-      await show('#0000ff', paused: false);
-      await map.waitForColorAtCenter('blue', 2);
+      await setPaused(map, paused: true);
+      await tester.pump(const Duration(seconds: 1));
+      pixel = await map.pixelAtCenter();
+      expect(grey(pixel), isTrue, reason: '$pixel');
+      expect(textureId(), shown);
     });
 
-    // So does every map while the app is hidden, which lets iOS freeze it.
-    testWidgets('shows its frames on screen again after the app was hidden', (
-      tester,
-    ) async {
-      final map = await pumpMap(
-        tester,
-        options: MapOptions(style: background('#ff0000')),
-      );
-      await map.waitForColorAtCenter('red', 0);
-      final binding = tester.binding;
-      binding
-        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-        ..handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      // Flutter draws no frame while the app is hidden, so a pump would never
-      // return; the map settles asleep meanwhile.
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      binding
-        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await map.setOptions(MapOptions(style: background('#0000ff')));
-      await map.waitForColorAtCenter('blue', 2);
-    });
+    testWidgets('answers queries while paused', (tester) async {
+      final options = offlineOptions(zoom: 10);
+      final map = await pumpMap(tester, options: options);
+      final clusterId = await addCluster(map);
+      await setPaused(map, paused: true, options: options);
 
-    // The woken map's new session places every label again. It shows them at
-    // once: fading them in would show the labels vanish and come back.
-    testWidgets('shows its labels at once after the app was hidden', (
-      tester,
-    ) async {
-      final map = await pumpMap(
-        tester,
-        options: MapOptions(
-          style: MapStyle.json(
-            jsonEncode({
-              'version': 8,
-              // Long enough for software renderers to show frames of a fade.
-              'transition': {'duration': 2000, 'delay': 0},
-              'sources': <String, Object>{},
-              'layers': [
-                {
-                  'id': 'background',
-                  'type': 'background',
-                  'paint': {'background-color': '#dddddd'},
-                },
-              ],
-            }),
-          ),
-          initCamera: const CameraUpdate.position(
-            center: Geographic(lon: 0, lat: 0),
-            zoom: 4.9,
-          ),
-        ),
-      );
-      await map.waitForEvent<MapEventIdle>();
-      final bytes = (await rootBundle.load('assets/images/marker.png')).buffer
-          .asUint8List();
-      await map.style.addImage('marker', bytes);
-      // Two icons about 51 pixels wide, 75 pixels apart at zoom 4.9, where
-      // both show. At zoom 4, 40 pixels apart, the top one hides the one at
-      // the center.
-      for (final (id, lon) in [('below', 0.0), ('above', 1.76)]) {
-        await map.style.sources.add(
-          GeoJsonSource.data(
-            id: id,
-            data: featureCollection([
-              Feature(geometry: Point(Geographic(lon: lon, lat: 0))),
-            ]),
-          ),
-        );
-        await map.style.layers.add(
-          SymbolStyleLayer(
-            id: id,
-            sourceId: id,
-            iconImage: const .literal('marker'),
-            iconSize: const .literal(0.1),
-          ),
-        );
-      }
-
-      // The icon is red, with green 57, over the grey background, with green
-      // 221; a fading icon blends the two.
-      bool icon(List<int> pixel) => pixel[0] >= 150 && pixel[1] <= 70;
-      bool fading(List<int> pixel) =>
-          pixel[0] >= 150 && pixel[1] > 70 && pixel[1] < 215;
-      String kind(List<int> pixel) => icon(pixel)
-          ? 'I'
-          : fading(pixel)
-          ? 'f'
-          : pixel.take(3).every((c) => c >= 215 && c <= 230)
-          ? 'g'
-          : '?';
-      bool grey(List<int> pixel) => pixel[1] >= 215;
-      Future<List<List<int>>> framesUntil(bool Function(List<int>) done) async {
-        final frames = <List<int>>[];
-        final deadline = DateTime.now().add(defaultTimeout);
-        while (frames.isEmpty || !done(frames.last)) {
-          if (DateTime.now().isAfter(deadline)) {
-            fail('The center never changed, frames: $frames');
-          }
-          await tester.pump(const Duration(milliseconds: 16));
-          frames.add(await map.pixelAtCenter());
-        }
-        return frames;
-      }
-
-      Future<List<List<int>>> framesUntilIcon() => framesUntil(icon);
-
-      await framesUntilIcon();
-      final binding = tester.binding;
-      binding
-        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-        ..handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      // Flutter draws no frame while the app is hidden, so a pump would never
-      // return; the map settles asleep meanwhile.
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      final resumed = DateTime.now();
-      final events = map.events.length;
-      binding
-        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      final frames = await framesUntilIcon();
-      debugPrint(
-        'woken: ${frames.map(kind).join()} in '
-        '${DateTime.now().difference(resumed).inMilliseconds} ms',
-      );
-      expect(frames.where(fading), isEmpty, reason: '$frames');
-
-      // Placement transitions are on again from the woken map's first idle:
-      // the icon fades out when a zoom hides it, and in when it shows again.
-      // The zooms load no tile, whose symbols would show at once.
-      await map.waitForEvent<MapEventIdle>(since: events);
-      await map.controller.moveCamera(const CameraUpdate.position(zoom: 4));
-      final hiding = await framesUntil(grey);
-      await map.controller.moveCamera(const CameraUpdate.position(zoom: 4.9));
-      final showing = await framesUntilIcon();
+      final controller = map.controller;
       expect(
-        [...hiding, ...showing].where(fading),
+        await controller.queryRenderedFeatures(
+          .point(map.center),
+          layerIds: ['clusters'],
+        ),
         isNotEmpty,
-        reason: '$hiding $showing',
+      );
+      expect(await controller.querySourceFeatures('clustered'), isNotEmpty);
+      expect(
+        await controller.getClusterChildren('clustered', clusterId),
+        isNotEmpty,
+      );
+      expect(
+        await controller.getClusterLeaves('clustered', clusterId),
+        hasLength(3),
+      );
+      expect(
+        await controller.getClusterExpansionZoom('clustered', clusterId),
+        greaterThan(10),
+      );
+      await map.pumpFuture(
+        controller.dumpDebugLogs(),
+        reason: 'dumpDebugLogs never completed',
       );
     });
   }, skip: kIsWeb);
