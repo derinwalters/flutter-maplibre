@@ -15,7 +15,10 @@
   demands, and `onSurfaceAvailable` gives the session the current Surface
   again and resumes.** The session keeps its own reference to the window, so
   a frame in flight while Flutter destroys it finishes with
-  `targetNotReady`. A resize that makes Flutter hand out a new Surface moves
+  `targetNotReady`. Both act on the session that is attached when their
+  turn on the renderer's GPU queue comes: a sleeping map (see
+  `architecture.md`) has none, and its next session attaches to the current
+  Surface. A resize that makes Flutter hand out a new Surface moves
   the session there with `setAndroidSurfaceTarget`; otherwise it is a
   session resize.
 - **Sessions end with `RenderSessionHandle.release()`, not `abandon()`.**
