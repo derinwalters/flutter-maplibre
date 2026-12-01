@@ -98,14 +98,19 @@ void runTests() {
   group('In the background', () {
     /// Shows the map of [map] again with a background of [color], paused or
     /// not.
-    Future<void> show(TestMap map, String color, {required bool paused}) =>
-        map.tester.pumpWidget(
-          MapApp(
-            options: MapOptions(style: _style(color)),
-            onEvent: map.events.add,
-            paused: paused,
-          ),
-        );
+    Future<void> show(
+      TestMap map,
+      String color, {
+      required bool paused,
+      MapEventCallback<MapEventRenderFrame>? onRenderFrame,
+    }) => map.tester.pumpWidget(
+      MapApp(
+        options: MapOptions(style: _style(color)),
+        onEvent: map.events.add,
+        onRenderFrame: onRenderFrame,
+        paused: paused,
+      ),
+    );
 
     testWidgets('renders again when the app comes back', (tester) async {
       final map = await pumpMap(
@@ -122,20 +127,29 @@ void runTests() {
     // still on screen must show.
     testWidgets('a paused map on screen shows the map when the app comes '
         'back, and stays paused', (tester) async {
+      final frames = <MapEventRenderFrame>[];
       final map = await pumpMap(
         tester,
         options: MapOptions(style: _style('#ff0000')),
+        onRenderFrame: frames.add,
       );
       await map.waitForColorAtCenter('red', 0);
-      await show(map, '#ff0000', paused: true);
+      await show(map, '#ff0000', paused: true, onRenderFrame: frames.add);
       await map.waitForEvent<MapEventRenderingChanged>(
         where: (event) => event.paused,
       );
       await _whileHidden(tester, () => _waitForSleep(map, 'marker'));
+      final woken = frames.length;
       await map.waitForColorAtCenter('red', 0);
       expect(map.controller.isRenderingPaused, isTrue);
 
-      await show(map, '#0000ff', paused: true);
+      // The woken map renders until its first complete frame, and a change
+      // after it waits for the resume.
+      await map.pumpUntil(
+        () => frames.skip(woken).any((frame) => frame.fullyRendered ?? false),
+        reason: () => 'The woken map never rendered a complete frame.',
+      );
+      await show(map, '#0000ff', paused: true, onRenderFrame: frames.add);
       await tester.pump(const Duration(seconds: 1));
       final pixel = await map.pixelAtCenter();
       expect(pixel[0] >= 200 && pixel[2] <= 50, isTrue, reason: '$pixel');
