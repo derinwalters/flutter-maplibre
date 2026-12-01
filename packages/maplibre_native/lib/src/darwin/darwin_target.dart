@@ -19,9 +19,19 @@ FrameTarget createDarwinTarget(
 /// Flutter samples the surface of the frame on screen directly, so frames
 /// are held until their slots are free.
 final class _IoSurfaceRingTarget extends LibraryRingTarget {
-  _IoSurfaceRingTarget(super.textureId, this._localIdeographFontFamily);
+  _IoSurfaceRingTarget(super.textureId, this._localIdeographFontFamily)
+    : _textureId = textureId;
 
   final String? _localIdeographFontFamily;
+
+  /// The registered texture, which changes when the map wakes.
+  int _textureId;
+
+  /// Whether [textureId] is registered with Flutter.
+  var _registered = true;
+
+  @override
+  int get textureId => _textureId;
 
   @override
   bool get holdsFrames => true;
@@ -60,22 +70,16 @@ final class _IoSurfaceRingTarget extends LibraryRingTarget {
   @override
   bool slotInUse(int slot) => DarwinPlugin.slotInUse(textureId, slot);
 
-  /// Whether [textureId] is registered with Flutter.
-  var _registered = true;
-
-  /// Unregisters the texture. The session that rendered into the ring is
-  /// released by then, and with it the C library's IOSurfaces, but Flutter
-  /// keeps every surface it sampled while the texture is registered, and the
-  /// plugin the one it presented last, until the texture goes.
+  /// Unregisters the texture, as Flutter keeps every surface it sampled
+  /// while the texture is registered; see `apple.md`.
   @override
-  Future<void> shrink() async => disposeTexture();
+  void releaseTexture() => disposeTexture();
 
-  /// Registers a new texture for the new session, whose ring is a new one.
+  /// Registers a new texture for the next session.
   @override
-  Future<void> grow(LogicalExtent extent) async {
+  void restoreTexture() {
     if (_registered) return;
-    textureId = DarwinPlugin.createGpuTexture();
-    ring++;
+    _textureId = DarwinPlugin.createGpuTexture();
     _registered = true;
   }
 

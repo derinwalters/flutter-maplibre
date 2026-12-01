@@ -80,14 +80,14 @@ abstract base class FrameTarget {
   /// there was none to hand over.
   Future<bool> present(RenderSessionHandle session);
 
-  /// Gives up the texture and what it holds for frames, once the session is
-  /// released; [textureId] is not shown until [grow]. See `MapRenderer.sleep`.
-  /// A target that cannot let go keeps everything.
-  Future<void> shrink() async {}
+  /// Gives up the texture while the map sleeps, once the session is
+  /// released, where the platform keeps memory for it; see
+  /// `MapRenderer.setAsleep`. The other targets keep their texture.
+  void releaseTexture() {}
 
-  /// Makes the target ready for a session at [extent] again after [shrink],
-  /// under a new [textureId] when the texture went.
-  Future<void> grow(LogicalExtent extent) async {}
+  /// Gets a texture for the next session after [releaseTexture], under a new
+  /// [textureId] where the texture went.
+  void restoreTexture() {}
 
   /// Releases the session. A core-worker session detaches from its target
   /// there, off the UI thread, and the returned future completes once no
@@ -112,7 +112,7 @@ abstract base class RingTarget extends FrameTarget {
   RingTarget(this.textureId);
 
   @override
-  int textureId;
+  final int textureId;
 
   /// Whether Flutter samples the presented image itself, so that a frame
   /// stays acquired while its slot is in use.
@@ -238,6 +238,14 @@ abstract base class LibraryRingTarget extends RingTarget {
 
   /// The number of the session's current ring.
   int ring = 0;
+
+  /// The next session, after a sleep, allocates a ring of its own.
+  @override
+  Future<void> endSession(RenderSessionHandle session) {
+    final ended = super.endSession(session);
+    ring++;
+    return ended;
+  }
 
   @override
   Future<void> resizeRing(

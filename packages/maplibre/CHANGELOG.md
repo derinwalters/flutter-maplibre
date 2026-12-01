@@ -15,9 +15,8 @@
   (not on web) and `MapController.dumpDebugLogs` logs the map state.
 - `MapController.takeSnapshot()` captures the map as a PNG image, without
   the widgets drawn over it.
-- A map releases its GPU memory and texture while it is paused or the app is
-  hidden, so iOS can freeze a backgrounded app instead of terminating it; not
-  on web.
+- A map releases its GPU memory while the app is in the background. Not on
+  web.
 
 ### Bug Fixes
 

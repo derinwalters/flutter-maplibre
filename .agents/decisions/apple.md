@@ -28,6 +28,16 @@
   retains its surface.
   This replaced a blit into a `CVPixelBufferPool` buffer that the Dart UI
   thread waited for on every frame.
+- **While a map sleeps (see `architecture.md`), the target unregisters its
+  texture, and registers a new one when the map wakes.** iOS freezes a
+  suspended app, which keeps it from being terminated for memory, only while
+  its dirty shared memory stays under a cap (xnu's `vm_map_freeze`, about
+  76 MB on an iPhone 13 Pro) and its private memory is at least twice the
+  shared, and a map's GPU memory and textures are all shared. Releasing the
+  session frees the library's IOSurfaces, but Flutter keeps every surface it
+  sampled while the texture is registered, and the plugin the one it
+  presented last, until the texture goes. The woken map's `Texture` shows
+  the new id (`MapRenderer.onTextureChanged`).
 - **Dart finds the C API through `+[MaplibreNativePlugin symbols]`, called
   with `objc_msgSend`, not `DynamicLibrary.process()`.** SwiftPM links the
   plugin statically into the app, and release builds strip global symbols
