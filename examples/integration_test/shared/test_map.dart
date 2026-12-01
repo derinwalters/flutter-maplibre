@@ -457,6 +457,32 @@ class MapApp extends StatelessWidget {
   );
 }
 
+/// Adds the GeoJSON source `clustered`, whose three points at the center of
+/// [map] at zoom 10 form one cluster, and the circle layer `clusters`, and
+/// returns the cluster's id once the map draws it.
+Future<int> addCluster(TestMap map) async {
+  await map.style.sources.add(
+    GeoJsonSource.data(
+      id: 'clustered',
+      data: featureCollection([
+        for (var i = 0; i < 3; i++)
+          Feature(geometry: Point(Geographic(lon: i * 0.001, lat: 0))),
+      ]),
+      cluster: const GeoJsonCluster(),
+    ),
+  );
+  await map.style.layers.add(
+    CircleStyleLayer(id: 'clusters', sourceId: 'clustered'),
+  );
+  final features = await map.waitForFeatures(
+    map.center,
+    (features) => features.any((f) => f.properties['cluster'] == true),
+    layerIds: ['clusters'],
+  );
+  final cluster = features.firstWhere((f) => f.properties['cluster'] == true);
+  return (cluster.properties['cluster_id']! as num).toInt();
+}
+
 /// GeoJSON data of a feature collection of [features].
 GeoJsonData featureCollection(List<Feature> features) =>
     .featureCollection(FeatureCollection(features));

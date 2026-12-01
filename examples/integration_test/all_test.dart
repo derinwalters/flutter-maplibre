@@ -1,5 +1,6 @@
 import 'package:integration_test/integration_test.dart';
 
+import 'background_test.dart' as background;
 import 'camera_test.dart' as camera;
 import 'debugging_test.dart' as debugging;
 import 'events_test.dart' as events;
@@ -35,6 +36,7 @@ void main() {
   ui.runTests();
   offline.runTests();
   paused.runTests();
+  background.runTests();
   unsupported.runTests();
   debugging.runTests();
 }
