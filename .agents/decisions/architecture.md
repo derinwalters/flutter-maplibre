@@ -100,25 +100,18 @@
   `onRenderFrame` listens. Runtime events arrive through
   `RuntimeHandle.setEventHandler`, which the binding calls on the isolate.
   Events that arrive before the first frame demand are kept until then.
-- **A map sleeps while it is paused or the app is hidden.**
+- **A map sleeps while the app is hidden, and only then.**
   `MapRenderer.setAsleep` releases the render session, which frees the
-  renderer's GPU memory, and the target gives up its texture; the map keeps
-  its style, sources and camera, and a new session attaches under a new
-  texture id when it wakes. Sleep is a wanted state that the renderer
+  renderer's GPU memory, and the target gives up its texture where the
+  platform keeps memory for it; why that matters on iOS is in `apple.md`.
+  The map keeps its style, sources and camera, and a new session attaches
+  when the app shows again. Sleep is a wanted state that the renderer
   settles to on its GPU queue, so the last call wins however queued
-  transitions interleave. iOS freezes a suspended app, which keeps it from
-  being terminated for memory, only while its dirty shared memory stays under
-  a cap (`vm_map_freeze`, about 76 MB on an iPhone 13 Pro) and its private
-  memory is at least twice the shared, and a map's GPU memory and textures
-  are all shared. On an iPhone 13 Pro, 12 s after an app with one
-  full-screen map went to the background, it held 120 MB of shared memory
-  with the session kept, 74 MB of it the renderer's, and 54 MB asleep. On
-  iOS and macOS the target
-  unregisters its texture, as Flutter keeps every surface it sampled while
-  it is registered; the other targets keep theirs.
-- **A woken map turns placement transitions off until its first idle.** The
-  new session places every label as if its tile had just loaded, so with
-  transitions on it held the labels back and faded them in after the rest of
-  the map. The renderer turns the switch back on at the first idle only if
-  it is still off and the app didn't set it meanwhile; it changes nothing
-  else, as the C API resets every option a call leaves out.
+  transitions interleave; a wake that fails is logged and leaves the
+  renderer asleep for the next wake to retry. `paused` keeps the session and
+  the texture, as a paused map can still be on screen, such as a page of a
+  `TabBarView` during a swipe. So a woken map renders until its first
+  complete frame even while paused, as its texture may hold no frame yet.
+  Asleep, the map has no session to query: feature and cluster queries
+  answer as for a disposed map. The woken session's labels need a
+  workaround, see `ffi-gaps.md`.

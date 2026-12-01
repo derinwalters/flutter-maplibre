@@ -8,6 +8,8 @@ import 'package:maplibre_native/src/database.dart';
 import 'package:maplibre_native/src/desktop/desktop_target.dart';
 import 'package:maplibre_native/src/frame_target.dart';
 import 'package:maplibre_native_ffi/maplibre_native_ffi.dart';
+import 'package:maplibre_platform_interface/maplibre_platform_interface.dart'
+    show MapLibreLog, MapLogCategory, MapLogMessage, MapLogSeverity;
 
 /// The render backends the current platform's plugin integrates, by name.
 /// The C library must carry one of them.
@@ -73,7 +75,9 @@ final class MapRenderer implements FrameTargetHost {
   RenderSessionHandle _session;
   final FrameTarget _target;
 
-  /// The Flutter texture id to show in a `Texture` widget.
+  /// The Flutter texture id to show in a `Texture` widget. It can change
+  /// over the renderer's life: on iOS and macOS, a map that wakes shows a new
+  /// texture, and [onTextureChanged] runs then; see [setAsleep].
   int get textureId => _target.textureId;
 
   /// Whether frames reach Flutter without a CPU copy.
@@ -94,28 +98,32 @@ final class MapRenderer implements FrameTargetHost {
   MapHandle get map => _map;
 
   /// Queries the features rendered at [geometry], in logical pixels. The
-  /// C API answers asynchronously from the session's latest frame.
+  /// C API answers asynchronously from the session's latest frame. Finds
+  /// none while the renderer sleeps, see [querySession].
   Future<List<RenderedFeature>> queryRenderedFeatures(
     RenderedQueryGeometry geometry, {
     List<String>? layerIds,
     Object? filter,
-  }) async => _asleep
-      ? const []
-      : _session.queryRenderedFeatures(
+  }) async =>
+      await querySession(
+        (session) => session.queryRenderedFeatures(
           geometry,
           options: layerIds == null && filter == null
               ? null
               : RenderedFeatureQueryOptions(layerIds: layerIds, filter: filter),
-        );
+        ),
+      ) ??
+      const [];
 
   /// Queries the features that the source [sourceId] loaded for rendering.
+  /// Finds none while the renderer sleeps, see [querySession].
   Future<List<SourceFeature>> querySourceFeatures(
     String sourceId, {
     List<String>? sourceLayerIds,
     Object? filter,
-  }) async => _asleep
-      ? const []
-      : _session.querySourceFeatures(
+  }) async =>
+      await querySession(
+        (session) => session.querySourceFeatures(
           sourceId,
           options: sourceLayerIds == null && filter == null
               ? null
@@ -123,11 +131,28 @@ final class MapRenderer implements FrameTargetHost {
                   sourceLayerIds: sourceLayerIds,
                   filter: filter,
                 ),
-        );
+        ),
+      ) ??
+      const [];
 
   /// The session, for queries of its latest frame, such as clusters of a
-  /// GeoJSON source.
-  RenderSessionHandle get session => _session;
+  /// GeoJSON source, or null while the renderer sleeps and has none.
+  RenderSessionHandle? get session => _asleep ? null : _session;
+
+  /// Asks the session [query], or returns null while the renderer sleeps,
+  /// also when a sleep releases the session before it answers.
+  Future<T?> querySession<T>(
+    Future<T> Function(RenderSessionHandle session) query,
+  ) async {
+    final session = this.session;
+    if (session == null) return null;
+    try {
+      return await query(session);
+    } on Object {
+      if (_asleep || !identical(session, _session)) return null;
+      rethrow;
+    }
+  }
 
   @override
   bool get disposed => _disposed;
@@ -156,7 +181,8 @@ final class MapRenderer implements FrameTargetHost {
   /// draws CJK ideographs, kana and Hangul with [localIdeographFontFamily]
   /// where the platform can, or the style's glyphs when it is null. [setUp] submits the map's first commands, such
   /// as its camera and style, which the map runs once it is created and
-  /// before the session renders its first frame.
+  /// before the session renders its first frame. Tests can render into the
+  /// target that [createTarget] creates instead of the platform's.
   static Future<MapRenderer> create({
     required LogicalExtent extent,
     required String? localIdeographFontFamily,
@@ -166,13 +192,16 @@ final class MapRenderer implements FrameTargetHost {
     void Function(RuntimeEvent event)? onEvent,
     void Function(MapProjectionHandle projection, RenderFrameResult frame)?
     onFrameShown,
+    @visibleForTesting FrameTarget Function(LogicalExtent extent)? createTarget,
   }) async {
     // Also initializes the platform's graphics context, which Android needs
     // before the C library's first use.
-    final target = _createTarget(
-      extent,
-      localIdeographFontFamily: localIdeographFontFamily,
-    );
+    final target =
+        createTarget?.call(extent) ??
+        _createTarget(
+          extent,
+          localIdeographFontFamily: localIdeographFontFamily,
+        );
 
     // Wakes can arrive before the renderer exists; their work waits for the
     // next wake then. Events are delivered once, so the ones that arrive
@@ -277,7 +306,8 @@ final class MapRenderer implements FrameTargetHost {
   /// Whether the renderer stops demanding frames. The map, its session and
   /// the texture stay, and the texture keeps the last frame. A demand that is
   /// already armed still renders one more frame. On resume, the next frame
-  /// shows the map's latest update.
+  /// shows the map's latest update. A woken renderer renders until its first
+  /// complete frame even while paused, see [setAsleep].
   bool get paused => _paused;
   var _paused = false;
   set paused(bool paused) {
@@ -286,36 +316,33 @@ final class MapRenderer implements FrameTargetHost {
     if (!paused) demandFrame();
   }
 
-  /// Whether the session is closed and the texture given up, see [setAsleep].
+  /// Whether the session is released and the texture given up, see
+  /// [setAsleep].
   var _asleep = false;
 
   /// What the last [setAsleep] asked for, which [_settle] brings the renderer
   /// to on the GPU queue.
   var _wantAsleep = false;
 
+  /// Whether the woken renderer renders even while [paused], as its texture
+  /// does not show the whole map yet: until its first complete frame.
+  var _owesCompleteFrame = false;
+
   /// Called after a wake replaced the texture, so the [textureId] shown has to
   /// change with it.
   void Function()? onTextureChanged;
 
-  /// Whether a wake turned placement transitions off, which the map's first
-  /// idle turns on again; see [_settle].
-  var _wakePlacementOff = false;
-
-  /// Keeps the placement transitions as they are now, which a wake would
-  /// otherwise turn on at the map's first idle, because the app set them.
-  void keepPlacementTransitions() => _wakePlacementOff = false;
-
-  /// Puts the map to sleep, or wakes it; the last call wins however the
-  /// transitions queued before it interleave.
+  /// Puts the map to sleep while the app is hidden, or wakes it; the last
+  /// call wins however the transitions queued before it interleave.
   ///
-  /// Asleep, the session is closed, which frees the renderer's GPU memory, and
-  /// the texture is given up; the map keeps its style, sources and camera.
-  /// iOS freezes a suspended app, which keeps it from being killed for memory,
-  /// only while the memory it shares with the system stays under a cap of a
-  /// few dozen megabytes, and a map's GPU memory and texture are all shared:
-  /// on an iPhone 13 Pro, one map kept a backgrounded app at 120 MB, and
-  /// 54 MB asleep. Awake again, a new session renders under a new
-  /// [textureId] from the map's loaded data.
+  /// Asleep, the session is released, which frees the renderer's GPU memory,
+  /// the target gives up its texture where the platform keeps memory for it,
+  /// and [session] is null; the map keeps its style, sources and camera.
+  /// Awake again, a new session renders the map's loaded data, under a new
+  /// [textureId] on iOS and macOS, and renders even while [paused] until its
+  /// first complete frame. A wake that fails is logged to [MapLibreLog] and
+  /// leaves the renderer asleep, and the next wake tries again. See "A map
+  /// sleeps while the app is hidden" in `.agents/decisions/architecture.md`.
   void setAsleep({required bool asleep}) {
     if (asleep == _wantAsleep) return;
     _wantAsleep = asleep;
@@ -327,63 +354,110 @@ final class MapRenderer implements FrameTargetHost {
     if (_wantAsleep) {
       _asleep = true;
       _pendingToken = null;
-      await _target.endSession(_session);
-      await _target.shrink();
+      try {
+        await _target.endSession(_session);
+      } on Object catch (error) {
+        _logError('releasing the render session failed: $error');
+      }
+      _target.releaseTexture();
+      await _turnOffPlacementTransitions();
       return;
     }
-    // The new session places every label as if its tile had just loaded, and
-    // would fade each one in over the style's transition duration while the
-    // rest of the map shows at once.
-    await _turnOffPlacementTransitions();
     final extent = this.extent;
-    await _target.grow(extent);
-    final session = _target.attach(_map, extent, Wake(callback: _drainFrames));
+    RenderSessionHandle? session;
     try {
+      _target.restoreTexture();
+      session = _target.attach(_map, extent, Wake(callback: _drainFrames));
       await session.ready;
-    } on Object {
-      await _target.endSession(session);
-      rethrow;
+    } on Object catch (error) {
+      _logError('waking the map failed: $error');
+      if (session != null) {
+        try {
+          await _target.endSession(session);
+        } on Object {
+          // The session never rendered.
+        }
+      }
+      _target.releaseTexture();
+      // Asleep is where the renderer is, so the next wake tries again.
+      _wantAsleep = true;
+      return;
     }
     _session = session;
     _extent = extent;
     _pendingExtent = null;
     _asleep = false;
+    _owesCompleteFrame = true;
     onTextureChanged?.call();
     demandFrame();
   }
 
-  /// Turns placement transitions off until the map's next idle, unless a
-  /// wake before already did.
+  /// Logs [message] to [MapLibreLog.onMessage], or prints it while no
+  /// callback is set, so it is never lost.
+  static void _logError(String message) {
+    if (MapLibreLog.onMessage == null) {
+      debugPrint('maplibre_native: $message');
+      return;
+    }
+    MapLibreLog.log(
+      MapLogMessage(
+        severity: MapLogSeverity.error,
+        category: MapLogCategory.setup,
+        message: message,
+      ),
+    );
+  }
+
+  /// Counts the changes of the style's transition options, see
+  /// [transitionOptionsSet].
+  var _transitionGeneration = 0;
+
+  /// The transition options that the woken map's first idle restores, and
+  /// the [_transitionGeneration] they were read at, see
+  /// [_turnOffPlacementTransitions].
+  (int, StyleTransitionOptions)? _placementRestore;
+
+  /// Tells the renderer that the style's transition options change, before
+  /// the map gets them, so it leaves them as they are then: the app set them,
+  /// or a newer style brings its own.
+  void transitionOptionsSet() => _transitionGeneration++;
+
+  /// Turns placement transitions off while the map sleeps, so that its woken
+  /// session shows the labels with the rest of the map; see `ffi-gaps.md`.
+  /// The write follows the read only if the options did not change
+  /// meanwhile, and a change after it wins by order.
   Future<void> _turnOffPlacementTransitions() async {
-    if (_wakePlacementOff) return;
+    final generation = _transitionGeneration;
+    // Still off since an earlier sleep.
+    if (_placementRestore?.$1 == generation) return;
+    _placementRestore = null;
     try {
       final options = await _map.getStyleTransitionOptions();
-      if (options.enablePlacementTransitions == false) return;
-      await _map.setStyleTransitionOptions(
+      if (generation != _transitionGeneration ||
+          options.enablePlacementTransitions == false) {
+        return;
+      }
+      final off = _map.setStyleTransitionOptions(
         options.copyWith(enablePlacementTransitions: false),
       );
-      _wakePlacementOff = true;
+      _placementRestore = (generation, options);
+      await off;
     } on Object {
-      // A map without a loaded style places nothing to fade yet.
+      // A map without a loaded style has no labels to place yet.
     }
   }
 
-  /// Turns placement transitions on again once the woken map is idle, unless
-  /// the app set them meanwhile. Only the switch changes: the app may have set
-  /// the duration or delay meanwhile, and a new style or `setTransition`
-  /// turns placement transitions on by itself.
-  Future<void> _restorePlacementTransitions() async {
-    if (!_wakePlacementOff || _asleep) return;
-    _wakePlacementOff = false;
-    try {
-      final options = await _map.getStyleTransitionOptions();
-      if (options.enablePlacementTransitions != false) return;
-      await _map.setStyleTransitionOptions(
-        options.copyWith(enablePlacementTransitions: true),
-      );
-    } on Object {
-      // A style loading meanwhile brings its own options.
-    }
+  /// Writes the transition options back as they were before the sleep, once
+  /// the woken map is idle, unless they changed since they were read: they
+  /// are then still the ones the sleep wrote, so no read is needed, and a
+  /// change after the write wins by order.
+  void _restorePlacementTransitions() {
+    final restore = _placementRestore;
+    if (restore == null || _asleep) return;
+    _placementRestore = null;
+    final (generation, options) = restore;
+    if (generation != _transitionGeneration) return;
+    _map.discarding.setStyleTransitionOptions(options);
   }
 
   /// Arms a demand that renders the map's next update, and waits for one
@@ -391,8 +465,8 @@ final class MapRenderer implements FrameTargetHost {
   @override
   void demandFrame() {
     if (_disposed ||
-        _paused ||
         _asleep ||
+        (_paused && !_owesCompleteFrame) ||
         _pendingToken != null ||
         !_target.acceptsFrames) {
       return;
@@ -404,15 +478,16 @@ final class MapRenderer implements FrameTargetHost {
 
   void _drainFrames() {
     if (_disposed || _asleep) return;
+    final session = _session;
     RenderFrameResult? result;
-    for (final candidate in _session.drainFrameResults()) {
+    for (final candidate in session.drainFrameResults()) {
       if (candidate.token == _pendingToken) result = candidate;
     }
     if (result == null) return;
     _pendingToken = null;
     if (result.disposition == RenderResult.rendered) {
       final frame = result;
-      unawaited(onGpuQueue(() => _present(frame)));
+      unawaited(onGpuQueue(() => _present(session, frame)));
     } else if (result.disposition == RenderResult.targetNotReady) {
       Timer(const Duration(milliseconds: 16), demandFrame);
     } else {
@@ -420,12 +495,18 @@ final class MapRenderer implements FrameTargetHost {
     }
   }
 
-  /// Hands the latest frame to Flutter through the target, then demands the
-  /// next one.
-  Future<void> _present(RenderFrameResult result) async {
+  /// Hands the latest frame of [session] to Flutter through the target, then
+  /// demands the next one. A session that a sleep released meanwhile
+  /// presents nothing.
+  Future<void> _present(
+    RenderSessionHandle session,
+    RenderFrameResult result,
+  ) async {
     try {
-      if (_disposed) return;
-      if (await _target.present(_session) && !_disposed) _showFrame(result);
+      if (_disposed || _asleep || !identical(session, _session)) return;
+      if (!await _target.present(session) || _disposed) return;
+      if (result.mode == RenderMode.full) _owesCompleteFrame = false;
+      _showFrame(result);
     } on Object catch (error) {
       debugPrint('maplibre_native: present failed: $error');
     } finally {
@@ -443,8 +524,10 @@ final class MapRenderer implements FrameTargetHost {
 
   void _onEvents(List<RuntimeEvent> events) {
     if (_disposed) return;
-    if (events.any((event) => event.type == RuntimeEventType.mapIdle)) {
-      unawaited(_restorePlacementTransitions());
+    if (_placementRestore != null &&
+        !_asleep &&
+        events.any((event) => event.type == RuntimeEventType.mapIdle)) {
+      unawaited(onGpuQueue(() async => _restorePlacementTransitions()));
     }
     final onEvent = this.onEvent;
     if (onEvent == null) return;

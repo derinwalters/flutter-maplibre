@@ -6,6 +6,21 @@
   the move. Hit testing of annotation layers therefore ranks hits by the
   index in `style.layers`, and the integration test checks the order by
   color.
+- A new render session can't take over the symbol placement of the one
+  before it: MapLibre Native keeps placement in the renderer, and the C API
+  has no way to hand it over or to place a session's first labels without a
+  fade. So a map that wakes from sleep (see `architecture.md`) placed every
+  label as if its tile had just loaded and, with placement transitions on,
+  faded the labels in after the rest of the map. The renderer turns
+  placement transitions off when the map goes to sleep, with the duration
+  and delay it read (the C API sets every option a call leaves out to its
+  default), and writes the options it read back at the woken map's first
+  idle, on its GPU queue. `StyleControllerNative` reports every change of
+  the options before the map gets it (`setPlacementTransitions`,
+  `setTransition`, a newer style), and the renderer writes only if none
+  came since its read, right after the check, so an app call after it wins
+  by order. Remove this once a new session can keep the placement or place
+  without fading.
 - `maplibre_native_ffi` has no local font option, although MapLibre Native's
   renderer takes a local font family. On iOS and macOS the local glyph
   rasterizer also reads the `MLNIdeographicFontFamilyName` user default,

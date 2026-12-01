@@ -13,21 +13,22 @@ import 'package:maplibre_platform_interface/maplibre_platform_interface.dart';
 class StyleControllerNative extends StyleController
     with StyleStateMixin
     implements StyleBackend {
-  /// Creates a style controller for a map. [onPlacementTransitionsSet] runs
-  /// whenever the app sets the placement transitions.
-  StyleControllerNative(this._map, {this.onPlacementTransitionsSet});
+  /// Creates a style controller for a map.
+  StyleControllerNative(this._map, {this.onTransitionOptionsSet});
 
   final mln.MapHandle _map;
 
-  /// Runs whenever the app sets the placement transitions.
-  final void Function()? onPlacementTransitionsSet;
+  /// Runs before the style's transition options change, whichever way:
+  /// [setPlacementTransitions], [setTransition], or a newer style, which
+  /// brings its own.
+  final void Function()? onTransitionOptionsSet;
 
   /// Keeps the style's transition duration and delay, as the platform SDKs'
   /// switches did.
   @override
   Future<void> setPlacementTransitions({required bool enabled}) async {
     if (_replaced) return;
-    onPlacementTransitionsSet?.call();
+    onTransitionOptionsSet?.call();
     final options = await _map.getStyleTransitionOptions();
     // A style set meanwhile has its own options, with them on.
     if (_replaced) return;
@@ -54,6 +55,7 @@ class StyleControllerNative extends StyleController
 
   /// Called when a newer style is set on the map, before its load is queued.
   void markReplaced() {
+    onTransitionOptionsSet?.call();
     _replacedByNewer = true;
     layers.markReplaced();
     sources.markReplaced();
@@ -319,15 +321,18 @@ class StyleControllerNative extends StyleController
   void setLight(Map<String, Object?> json) =>
       _map.discarding.setStyleLightJson(json);
 
-  /// Leaves `enablePlacementTransitions` as [setPlacementTransitions] set it.
+  /// Sets the duration and delay. The C API sets every option a call leaves
+  /// out to its default, so this turns placement transitions on.
   @override
-  void setTransition(StyleTransition transition) =>
-      _map.discarding.setStyleTransitionOptions(
-        mln.StyleTransitionOptions(
-          durationMs: transition.duration.inMicroseconds / 1000,
-          delayMs: transition.delay.inMicroseconds / 1000,
-        ),
-      );
+  void setTransition(StyleTransition transition) {
+    onTransitionOptionsSet?.call();
+    _map.discarding.setStyleTransitionOptions(
+      mln.StyleTransitionOptions(
+        durationMs: transition.duration.inMicroseconds / 1000,
+        delayMs: transition.delay.inMicroseconds / 1000,
+      ),
+    );
+  }
 
   @override
   Future<void> addImage(
