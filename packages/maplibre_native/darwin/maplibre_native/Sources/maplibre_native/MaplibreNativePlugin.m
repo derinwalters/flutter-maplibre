@@ -155,7 +155,7 @@ static void RunOnMain(dispatch_block_t block) {
 @end
 
 /// A texture without frames, which Flutter destroys as soon as it is
-/// unregistered. See ScheduleTextureCacheFlush.
+/// unregistered. See MLNTextureCacheFlusher.
 @interface MLNEmptyTexture : NSObject <FlutterTexture>
 @end
 
@@ -167,42 +167,100 @@ static void RunOnMain(dispatch_block_t block) {
 
 @end
 
-/// How long after a map's texture goes its frames have aged out of Flutter's
-/// texture cache, whose textures live up to a second after their last use.
+/// How long after the last texture went the plugin flushes Flutter's texture
+/// cache, whose entries age out a second after their last use.
 static const int64_t kTextureCacheFlushDelay = 2 * NSEC_PER_SEC;
 
-/// Frees the frames of a texture that was just unregistered. Flutter samples
-/// each frame through its Metal texture cache, whose entries keep the frame's
-/// IOSurface until a flush finds them unused for longer than the cache's
-/// maximum age. Flutter flushes only when it destroys an external texture,
-/// which for the map's own texture is right after its last frames were used,
-/// so the cache would keep them: a full-screen map's three surfaces, 34 MB on
-/// an iPhone 13 Pro, all of it memory that iOS counts against freezing the
-/// app. Destroying an empty texture once they aged flushes them.
-static void ScheduleTextureCacheFlush(NSObject<FlutterTextureRegistry> *registry) {
 #if TARGET_OS_IOS
-  // A map sleeps when the app goes to the background, and the flush has to
-  // run before iOS suspends the app.
-  UIApplication *app = UIApplication.sharedApplication;
-  __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
-  dispatch_block_t end = ^{
-    if (task == UIBackgroundTaskInvalid) return;
-    [app endBackgroundTask:task];
-    task = UIBackgroundTaskInvalid;
-  };
-  RunOnMain(^{
-    task = [app beginBackgroundTaskWithName:@"maplibre-texture-cache-flush" expirationHandler:end];
+/// How long the background task outlasts the flush.
+static const int64_t kFlushTaskEndDelay = NSEC_PER_SEC;
+#endif
+
+/// Has Flutter flush the texture cache of an engine two seconds after the
+/// last call of -schedule, by registering and unregistering an empty texture.
+/// That frees the frames the cache kept of the textures unregistered before.
+/// Main thread only. Why: the texture cache entry of
+/// .agents/decisions/apple.md; remove once Flutter flushes on its own
+/// (https://github.com/flutter/flutter/issues/197663).
+///
+/// The pending blocks keep this object rather than the plugin, which would
+/// stay in gPlugins after its engine is gone.
+@interface MLNTextureCacheFlusher : NSObject
+
+- (instancetype)initWithRegistry:(NSObject<FlutterTextureRegistry> *)registry;
+
+/// Schedules the flush, replacing a pending one.
+- (void)schedule;
+
+@end
+
+@implementation MLNTextureCacheFlusher {
+  /// The engine's registry, which may go before a pending flush runs.
+  __weak NSObject<FlutterTextureRegistry> *_registry;
+  /// The number of calls to -schedule, so that only the last one's flush
+  /// runs.
+  uint64_t _generation;
+#if TARGET_OS_IOS
+  /// The background task that keeps the app awake until the flush ran, or
+  /// UIBackgroundTaskInvalid.
+  UIBackgroundTaskIdentifier _task;
+#endif
+}
+
+- (instancetype)initWithRegistry:(NSObject<FlutterTextureRegistry> *)registry {
+  if ((self = [super init])) {
+    _registry = registry;
+#if TARGET_OS_IOS
+    _task = UIBackgroundTaskInvalid;
+#endif
+  }
+  return self;
+}
+
+- (void)schedule {
+  const uint64_t generation = ++_generation;
+#if TARGET_OS_IOS
+  if (_task == UIBackgroundTaskInvalid) {
+    UIApplication *app = UIApplication.sharedApplication;
+    _task = [app beginBackgroundTaskWithName:@"maplibre-texture-cache-flush"
+                           expirationHandler:^{
+                             [self endTask];
+                           }];
+  }
+#endif
+  const dispatch_time_t flushTime = dispatch_time(DISPATCH_TIME_NOW, kTextureCacheFlushDelay);
+  dispatch_after(flushTime, dispatch_get_main_queue(), ^{
+    [self flush:generation];
+  });
+}
+
+- (void)flush:(uint64_t)generation {
+  // A later call scheduled a flush of its own.
+  if (generation != _generation) return;
+  NSObject<FlutterTextureRegistry> *registry = _registry;
+  if (registry != nil) {
+    const int64_t textureId = [registry registerTexture:[[MLNEmptyTexture alloc] init]];
+    [registry unregisterTexture:textureId];
+  }
+#if TARGET_OS_IOS
+  // Flutter destroys the empty texture, and so flushes, on its raster thread
+  // after unregisterTexture: returned. The task waits for that, best effort.
+  const dispatch_time_t endTime = dispatch_time(DISPATCH_TIME_NOW, kFlushTaskEndDelay);
+  dispatch_after(endTime, dispatch_get_main_queue(), ^{
+    if (generation == self->_generation) [self endTask];
   });
 #endif
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kTextureCacheFlushDelay),
-                 dispatch_get_main_queue(), ^{
-                   const int64_t textureId = [registry registerTexture:[[MLNEmptyTexture alloc] init]];
-                   [registry unregisterTexture:textureId];
-#if TARGET_OS_IOS
-                   end();
-#endif
-                 });
 }
+
+#if TARGET_OS_IOS
+- (void)endTask {
+  if (_task == UIBackgroundTaskInvalid) return;
+  [UIApplication.sharedApplication endBackgroundTask:_task];
+  _task = UIBackgroundTaskInvalid;
+}
+#endif
+
+@end
 
 /// The key under which every engine publishes its plugin instance, the
 /// plugin's name in the generated registrant.
@@ -227,6 +285,9 @@ static const MaplibreNativeSymbol kSymbols[] = {
 /// there by id. Guarded by gLock.
 @property(nonatomic, weak, readonly, nullable) NSObject<FlutterTextureRegistry> *registry;
 @property(nonatomic, readonly) NSMutableDictionary<NSNumber *, MLNGpuTexture *> *textures;
+/// Flushes the texture cache of the plugin's engine after textures went. Set
+/// at init.
+@property(nonatomic, readonly) MLNTextureCacheFlusher *cacheFlusher;
 
 @end
 
@@ -288,6 +349,7 @@ static MaplibreNativePlugin *_Nullable FindPlugin(int64_t engine_id, char *error
   if ((self = [super init])) {
     _registry = registry;
     _textures = [NSMutableDictionary dictionary];
+    _cacheFlusher = [[MLNTextureCacheFlusher alloc] initWithRegistry:registry];
   }
   return self;
 }
@@ -374,8 +436,8 @@ void maplibre_native_dispose_texture(int64_t engine_id, int64_t texture_id) {
   // The registry keeps the texture alive while Flutter may still copy it.
   RunOnMain(^{
     [registry unregisterTexture:texture_id];
+    [plugin.cacheFlusher schedule];
   });
-  ScheduleTextureCacheFlush(registry);
 }
 
 /// The family name of the system font, as MapLibre's iOS and macOS SDKs pass

@@ -45,13 +45,22 @@
 - **The example excludes x86_64 (macOS and the iOS simulator) and has the
   `network.client` entitlement on macOS.** The C library is published for
   arm64 only, and the sandbox blocks tile downloads without it.
-- **The plugin has Flutter flush its texture cache after a texture goes.**
-  Flutter samples each frame through its Metal texture cache, whose entries
-  keep the frame's IOSurface until a flush finds them unused for longer than
-  the cache's age limit, about a second. Flutter flushes only when it
-  destroys an external texture, right after the map's last frames were used,
+- **Two seconds after the last of a burst of texture disposals, the plugin
+  has Flutter flush the engine's texture cache.** Flutter samples each frame
+  through its Metal texture cache, whose entries keep the frame's IOSurface
+  until a flush finds them unused for longer than the cache's age limit,
+  about a second. Flutter flushes only when it destroys an external texture
+  (added for video_player's surfaces in flutter/flutter#86477,
+  flutter/engine#28059, whose author noted that one surface still stayed).
+  For the map's own texture that is right after its last frames were used,
   so a disposed map left its three surfaces mapped: 34 MB of shared memory
   for a full-screen map on an iPhone 13 Pro, which iOS counts against
-  freezing the app. Two seconds after a texture goes, the plugin registers
-  and unregisters an empty texture, whose destruction flushes them; on iOS a
-  background task keeps the app awake until then.
+  freezing the app. The plugin registers and unregisters an empty texture,
+  whose destruction flushes every aged entry of the engine's cache, so one
+  flush serves a burst. On iOS a background task keeps the app awake until
+  a second after it, best effort, as Flutter destroys the texture later on
+  its raster thread. To re-measure after a Flutter upgrade: in the example
+  app, show a map, remove it, wait 3 s, then read the IOSurface size in
+  `vmmap -summary <pid>` and `heap <pid> | grep CVPixelBufferBacking`
+  (count 0: flushed). Remove this once Flutter flushes on its own.
+  Flutter issue: https://github.com/flutter/flutter/issues/197663.
